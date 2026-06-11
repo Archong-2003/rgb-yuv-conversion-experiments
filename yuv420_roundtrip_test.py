@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure artifacts caused by repeated RGB888 <-> YUV420 (I420) conversion."""
+"""Measure artifacts caused by repeated RGB888 <-> subsampled YUV conversion."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import numpy as np
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run repeated RGB888 <-> YUV420 conversions and save diagnostics."
+        description="Run repeated RGB888 <-> YUV420/YUV422 conversions."
     )
     parser.add_argument(
         "--input",
@@ -22,7 +22,17 @@ def parse_args() -> argparse.Namespace:
         help="Optional input image. When omitted, a high-frequency RGB test chart is generated.",
     )
     parser.add_argument("--rounds", type=int, default=4, choices=range(1, 11))
-    parser.add_argument("--output-dir", type=Path, default=Path("outputs/yuv420_roundtrip"))
+    parser.add_argument(
+        "--format",
+        choices=("i420", "yuy2"),
+        default="i420",
+        help="Intermediate format: planar YUV420 I420 or packed YUV422 YUY2.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        help="Output directory. Defaults to outputs/<format>_roundtrip.",
+    )
     parser.add_argument("--width", type=int, default=1920)
     parser.add_argument("--height", type=int, default=1080)
     return parser.parse_args()
@@ -51,7 +61,7 @@ def put_text(
 
 def generate_chart(width: int, height: int) -> np.ndarray:
     if width % 2 or height % 2:
-        raise ValueError("YUV420 requires even image dimensions")
+        raise ValueError("The generated comparison chart requires even dimensions")
     if width < 640 or height < 480:
         raise ValueError("Generated chart requires at least 640x480")
 
@@ -84,9 +94,9 @@ def generate_chart(width: int, height: int) -> np.ndarray:
     text_top = y0 + block_h
     rgb[text_top:, :, :] = 12
     samples = [
-        "RGB888 / YUV420: 1px COLOR EDGES  AaBb 0123456789",
+        "RGB888 / YUV: 1px COLOR EDGES  AaBb 0123456789",
         "RED cyan GREEN magenta BLUE yellow WHITE fine text",
-        "Chroma test: R|G|B|C|M|Y  4:4:4 -> 4:2:0 -> 4:4:4",
+        "Chroma test: R|G|B|C|M|Y  RGB -> YUV -> RGB",
         "Small saturated glyphs expose color bleed and edge blur.",
     ]
     scales = [0.38, 0.45, 0.55, 0.70]
@@ -129,14 +139,16 @@ def generate_chart(width: int, height: int) -> np.ndarray:
     return np.ascontiguousarray(rgb)
 
 
-def load_rgb(path: Path) -> np.ndarray:
+def load_rgb(path: Path, pixel_format: str) -> np.ndarray:
     bgr = cv2.imread(str(path), cv2.IMREAD_COLOR)
     if bgr is None:
         raise ValueError(f"Cannot read input image: {path}")
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     height, width = rgb.shape[:2]
-    if width % 2 or height % 2:
-        rgb = rgb[: height - height % 2, : width - width % 2]
+    cropped_width = width - width % 2
+    cropped_height = height - height % 2 if pixel_format == "i420" else height
+    if cropped_width != width or cropped_height != height:
+        rgb = rgb[:cropped_height, :cropped_width]
         print(f"Input cropped to even dimensions: {rgb.shape[1]}x{rgb.shape[0]}")
     return rgb
 
@@ -147,10 +159,24 @@ def save_rgb(path: Path, rgb: np.ndarray) -> None:
         raise OSError(f"Failed to write {path}")
 
 
-def roundtrip_i420(rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    yuv420 = cv2.cvtColor(rgb, cv2.COLOR_RGB2YUV_I420)
-    restored = cv2.cvtColor(yuv420, cv2.COLOR_YUV2RGB_I420)
-    return yuv420, restored
+def roundtrip_yuv(
+    rgb: np.ndarray, pixel_format: str
+) -> tuple[np.ndarray, np.ndarray]:
+    if pixel_format == "i420":
+        yuv = cv2.cvtColor(rgb, cv2.COLOR_RGB2YUV_I420)
+        restored = cv2.cvtColor(yuv, cv2.COLOR_YUV2RGB_I420)
+        return yuv, restored
+
+    encode_code = getattr(cv2, "COLOR_RGB2YUV_YUY2", None)
+    decode_code = getattr(cv2, "COLOR_YUV2RGB_YUY2", None)
+    if encode_code is None or decode_code is None:
+        raise RuntimeError(
+            "This OpenCV build does not support RGB <-> YUY2 conversion. "
+            "Upgrade OpenCV from conda-forge."
+        )
+    yuv = cv2.cvtColor(rgb, encode_code)
+    restored = cv2.cvtColor(yuv, decode_code)
+    return yuv, restored
 
 
 def psnr(reference: np.ndarray, candidate: np.ndarray) -> float:
@@ -187,17 +213,24 @@ def make_diagnostics(reference: np.ndarray, result: np.ndarray) -> tuple[np.ndar
 
 def main() -> None:
     args = parse_args()
-    args.output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = args.output_dir or Path(f"outputs/{args.format}_roundtrip")
+    output_dir.mkdir(parents=True, exist_ok=True)
 
-    source = load_rgb(args.input) if args.input else generate_chart(args.width, args.height)
-    save_rgb(args.output_dir / "round_0_rgb888.png", source)
+    source = (
+        load_rgb(args.input, args.format)
+        if args.input
+        else generate_chart(args.width, args.height)
+    )
+    save_rgb(output_dir / "round_0_rgb888.png", source)
 
     current = source.copy()
     rows: list[dict[str, object]] = []
     for round_index in range(1, args.rounds + 1):
-        yuv420, current = roundtrip_i420(current)
-        (args.output_dir / f"round_{round_index}_i420.yuv").write_bytes(yuv420.tobytes())
-        save_rgb(args.output_dir / f"round_{round_index}_rgb888.png", current)
+        yuv, current = roundtrip_yuv(current, args.format)
+        (output_dir / f"round_{round_index}_{args.format}.yuv").write_bytes(
+            yuv.tobytes()
+        )
+        save_rgb(output_dir / f"round_{round_index}_rgb888.png", current)
         row = metrics(source, current, round_index)
         rows.append(row)
         print(
@@ -207,15 +240,16 @@ def main() -> None:
         )
 
     signed, heatmap = make_diagnostics(source, current)
-    save_rgb(args.output_dir / "final_signed_diff_x4.png", signed)
-    save_rgb(args.output_dir / "final_error_heatmap_x4.png", heatmap)
+    save_rgb(output_dir / "final_signed_diff_x4.png", signed)
+    save_rgb(output_dir / "final_error_heatmap_x4.png", heatmap)
 
-    with (args.output_dir / "metrics.csv").open("w", newline="", encoding="utf-8") as handle:
+    with (output_dir / "metrics.csv").open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
 
-    print(f"Results written to: {args.output_dir.resolve()}")
+    print(f"Pixel format: {args.format}")
+    print(f"Results written to: {output_dir.resolve()}")
 
 
 if __name__ == "__main__":
