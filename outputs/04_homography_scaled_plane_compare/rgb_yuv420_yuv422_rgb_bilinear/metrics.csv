@@ -1,0 +1,2 @@
+method,path,stage,interpolation,homography_enabled,homography_angle_degrees,homography_border,homography_applied_stage,mae,psnr_db,mae_unaligned,psnr_unaligned_db,mae_aligned,psnr_aligned_db
+rgb_yuv420_yuv422_rgb,RGB888 -> YUV420 -> YUV422 -> RGB888,final_rgb888,bilinear,True,10.0,replicate,before_yuv420_to_yuv422,49.46071936085391,10.117564996020976,63.97332593878601,8.146008022012882,49.46071936085391,10.117564996020976

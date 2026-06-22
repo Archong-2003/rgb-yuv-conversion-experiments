@@ -25,7 +25,7 @@ BORDER_MODES = {
     "wrap": cv2.BORDER_WRAP,
 }
 
-HOMOGRAPHY_OUTPUT_DIR = "03_homography_conversion_path_compare"
+HOMOGRAPHY_OUTPUT_DIR = "04_homography_scaled_plane_compare"
 
 
 @dataclass(frozen=True)
@@ -228,18 +228,37 @@ def rotation_homography(width: int, height: int, angle_degrees: float) -> np.nda
     return np.vstack([affine, [0.0, 0.0, 1.0]]).astype(np.float32)
 
 
+def homography_for_sampled_plane(
+    full_width: int,
+    full_height: int,
+    plane_width: int,
+    plane_height: int,
+    angle_degrees: float,
+) -> np.ndarray:
+    full_matrix = rotation_homography(full_width, full_height, angle_degrees)
+    scale_to_full = np.array(
+        [
+            [full_width / plane_width, 0.0, 0.0],
+            [0.0, full_height / plane_height, 0.0],
+            [0.0, 0.0, 1.0],
+        ],
+        dtype=np.float32,
+    )
+    return np.linalg.inv(scale_to_full) @ full_matrix @ scale_to_full
+
+
 def apply_homography_plane(
     plane: np.ndarray,
-    config: HomographyConfig,
+    matrix: np.ndarray,
+    border: str,
 ) -> np.ndarray:
     height, width = plane.shape
-    matrix = rotation_homography(width, height, config.angle_degrees)
     transformed = cv2.warpPerspective(
         plane,
         matrix,
         (width, height),
         flags=cv2.INTER_LINEAR,
-        borderMode=BORDER_MODES[config.border],
+        borderMode=BORDER_MODES[border],
         borderValue=0,
     )
     return np.clip(np.rint(transformed), 0, 255).astype(np.uint8)
@@ -263,20 +282,52 @@ def apply_homography_rgb(rgb: np.ndarray, config: HomographyConfig, inverse: boo
 def apply_homography_yuv420(yuv: Yuv420, config: HomographyConfig) -> Yuv420:
     if not config.enabled:
         return yuv
+    full_height, full_width = yuv.y.shape
+    y_matrix = homography_for_sampled_plane(
+        full_width,
+        full_height,
+        full_width,
+        full_height,
+        config.angle_degrees,
+    )
+    uv_height, uv_width = yuv.u.shape
+    uv_matrix = homography_for_sampled_plane(
+        full_width,
+        full_height,
+        uv_width,
+        uv_height,
+        config.angle_degrees,
+    )
     return Yuv420(
-        y=apply_homography_plane(yuv.y, config),
-        u=apply_homography_plane(yuv.u, config),
-        v=apply_homography_plane(yuv.v, config),
+        y=apply_homography_plane(yuv.y, y_matrix, config.border),
+        u=apply_homography_plane(yuv.u, uv_matrix, config.border),
+        v=apply_homography_plane(yuv.v, uv_matrix, config.border),
     )
 
 
 def apply_homography_yuv422(yuv: Yuv422, config: HomographyConfig) -> Yuv422:
     if not config.enabled:
         return yuv
+    full_height, full_width = yuv.y.shape
+    y_matrix = homography_for_sampled_plane(
+        full_width,
+        full_height,
+        full_width,
+        full_height,
+        config.angle_degrees,
+    )
+    uv_height, uv_width = yuv.u.shape
+    uv_matrix = homography_for_sampled_plane(
+        full_width,
+        full_height,
+        uv_width,
+        uv_height,
+        config.angle_degrees,
+    )
     return Yuv422(
-        y=apply_homography_plane(yuv.y, config),
-        u=apply_homography_plane(yuv.u, config),
-        v=apply_homography_plane(yuv.v, config),
+        y=apply_homography_plane(yuv.y, y_matrix, config.border),
+        u=apply_homography_plane(yuv.u, uv_matrix, config.border),
+        v=apply_homography_plane(yuv.v, uv_matrix, config.border),
     )
 
 
@@ -465,6 +516,11 @@ def write_config(path: Path, homography: HomographyConfig) -> None:
         f"homography_border={homography.border if homography.enabled else ''}",
         "homography_applies_to=y,u,v" if homography.enabled else "homography_applies_to=",
         "homography_transform=rotation" if homography.enabled else "homography_transform=",
+        (
+            "homography_plane_mapping=scaled_from_full_resolution"
+            if homography.enabled
+            else "homography_plane_mapping="
+        ),
     ]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 

@@ -1,0 +1,3 @@
+method,path,stage,interpolation,homography_enabled,homography_angle_degrees,homography_border,homography_applied_stage,mae,psnr_db,mae_unaligned,psnr_unaligned_db,mae_aligned,psnr_aligned_db
+rgb_yuv422_rgb_yuv422_rgb,RGB888 -> YUV422 -> RGB888 -> YUV422 -> RGB888,after_first_yuv422_to_rgb,bilinear,True,10.0,replicate,before_first_yuv422_to_rgb,42.581128632973254,11.027713217733758,64.31527359825103,7.73899356575071,42.581128632973254,11.027713217733758
+rgb_yuv422_rgb_yuv422_rgb,RGB888 -> YUV422 -> RGB888 -> YUV422 -> RGB888,after_second_yuv422_to_rgb,bilinear,True,10.0,replicate,before_first_yuv422_to_rgb,44.48404706790124,10.763329256465415,64.32116640946502,7.825600597028663,44.48404706790124,10.763329256465415

@@ -1,0 +1,6 @@
+homography_enabled=true
+homography_angle_degrees=10.0
+homography_border=replicate
+homography_applies_to=y,u,v
+homography_transform=rotation
+homography_plane_mapping=scaled_from_full_resolution
