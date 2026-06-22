@@ -1,0 +1,5 @@
+homography_enabled=true
+homography_angle_degrees=10.0
+homography_border=replicate
+homography_applies_to=y,u,v
+homography_transform=rotation

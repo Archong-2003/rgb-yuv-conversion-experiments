@@ -1,0 +1,9 @@
+method,path,stage,interpolation,mae,psnr_db
+rgb_yuv420_rgb,RGB888 -> YUV420 -> RGB888,final_rgb888,bilinear,36.22382394547325,12.255249741418053
+rgb_yuv420_rgb,RGB888 -> YUV420 -> RGB888,final_rgb888,bicubic,29.391315104166665,13.903059534072844
+rgb_yuv422_rgb_yuv422_rgb,RGB888 -> YUV422 -> RGB888 -> YUV422 -> RGB888,after_first_yuv422_to_rgb,bilinear,20.748549864969135,16.33180672027379
+rgb_yuv422_rgb_yuv422_rgb,RGB888 -> YUV422 -> RGB888 -> YUV422 -> RGB888,after_second_yuv422_to_rgb,bilinear,28.06416473765432,13.589707786001885
+rgb_yuv422_rgb_yuv422_rgb,RGB888 -> YUV422 -> RGB888 -> YUV422 -> RGB888,after_first_yuv422_to_rgb,bicubic,15.45370289994856,18.772672380176783
+rgb_yuv422_rgb_yuv422_rgb,RGB888 -> YUV422 -> RGB888 -> YUV422 -> RGB888,after_second_yuv422_to_rgb,bicubic,21.854773180298356,15.859793762079487
+rgb_yuv420_yuv422_rgb,RGB888 -> YUV420 -> YUV422 -> RGB888,final_rgb888,bilinear,36.22882619598766,12.254346799042406
+rgb_yuv420_yuv422_rgb,RGB888 -> YUV420 -> YUV422 -> RGB888,final_rgb888,bicubic,29.4032907343107,13.89932595790534

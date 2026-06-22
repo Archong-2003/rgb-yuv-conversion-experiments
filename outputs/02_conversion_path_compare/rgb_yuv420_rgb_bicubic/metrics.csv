@@ -1,0 +1,2 @@
+method,path,stage,interpolation,mae,psnr_db
+rgb_yuv420_rgb,RGB888 -> YUV420 -> RGB888,final_rgb888,bicubic,29.391315104166665,13.903059534072844

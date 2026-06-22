@@ -1,0 +1,3 @@
+method,path,stage,interpolation,mae,psnr_db
+rgb_yuv422_rgb_yuv422_rgb,RGB888 -> YUV422 -> RGB888 -> YUV422 -> RGB888,after_first_yuv422_to_rgb,bilinear,20.748549864969135,16.33180672027379
+rgb_yuv422_rgb_yuv422_rgb,RGB888 -> YUV422 -> RGB888 -> YUV422 -> RGB888,after_second_yuv422_to_rgb,bilinear,28.06416473765432,13.589707786001885
