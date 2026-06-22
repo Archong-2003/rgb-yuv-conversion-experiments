@@ -18,6 +18,15 @@ INTERPOLATIONS = {
     "bicubic": cv2.INTER_CUBIC,
 }
 
+BORDER_MODES = {
+    "constant": cv2.BORDER_CONSTANT,
+    "reflect": cv2.BORDER_REFLECT,
+    "replicate": cv2.BORDER_REPLICATE,
+    "wrap": cv2.BORDER_WRAP,
+}
+
+HOMOGRAPHY_OUTPUT_DIR = "03_homography_conversion_path_compare"
+
 
 @dataclass(frozen=True)
 class Yuv420:
@@ -37,6 +46,13 @@ class Yuv422:
 class Experiment:
     name: str
     label: str
+
+
+@dataclass(frozen=True)
+class HomographyConfig:
+    enabled: bool
+    angle_degrees: float
+    border: str
 
 
 EXPERIMENTS = {
@@ -85,6 +101,26 @@ def parse_args() -> argparse.Namespace:
         choices=("all", *INTERPOLATIONS.keys()),
         default="all",
         help="Chroma upsampling interpolation. Defaults to both bilinear and bicubic.",
+    )
+    parser.add_argument(
+        "--enable-homography",
+        action="store_true",
+        help=(
+            "Apply a rotation homography to Y, U, and V planes before the configured "
+            "upsampling stage."
+        ),
+    )
+    parser.add_argument(
+        "--homography-angle",
+        type=float,
+        default=10.0,
+        help="Rotation angle in degrees for the homography. Defaults to 10.",
+    )
+    parser.add_argument(
+        "--homography-border",
+        choices=tuple(BORDER_MODES),
+        default="replicate",
+        help="Border mode used by cv2.warpPerspective. Defaults to replicate.",
     )
     return parser.parse_args()
 
@@ -186,6 +222,64 @@ def yuv420_to_yuv422(yuv: Yuv420, upsample: int) -> Yuv422:
     )
 
 
+def rotation_homography(width: int, height: int, angle_degrees: float) -> np.ndarray:
+    center = ((width - 1) / 2.0, (height - 1) / 2.0)
+    affine = cv2.getRotationMatrix2D(center, angle_degrees, 1.0)
+    return np.vstack([affine, [0.0, 0.0, 1.0]]).astype(np.float32)
+
+
+def apply_homography_plane(
+    plane: np.ndarray,
+    config: HomographyConfig,
+) -> np.ndarray:
+    height, width = plane.shape
+    matrix = rotation_homography(width, height, config.angle_degrees)
+    transformed = cv2.warpPerspective(
+        plane,
+        matrix,
+        (width, height),
+        flags=cv2.INTER_LINEAR,
+        borderMode=BORDER_MODES[config.border],
+        borderValue=0,
+    )
+    return np.clip(np.rint(transformed), 0, 255).astype(np.uint8)
+
+
+def apply_homography_rgb(rgb: np.ndarray, config: HomographyConfig, inverse: bool = False) -> np.ndarray:
+    height, width = rgb.shape[:2]
+    angle = -config.angle_degrees if inverse else config.angle_degrees
+    matrix = rotation_homography(width, height, angle)
+    transformed = cv2.warpPerspective(
+        rgb,
+        matrix,
+        (width, height),
+        flags=cv2.INTER_LINEAR,
+        borderMode=BORDER_MODES[config.border],
+        borderValue=0,
+    )
+    return np.clip(np.rint(transformed), 0, 255).astype(np.uint8)
+
+
+def apply_homography_yuv420(yuv: Yuv420, config: HomographyConfig) -> Yuv420:
+    if not config.enabled:
+        return yuv
+    return Yuv420(
+        y=apply_homography_plane(yuv.y, config),
+        u=apply_homography_plane(yuv.u, config),
+        v=apply_homography_plane(yuv.v, config),
+    )
+
+
+def apply_homography_yuv422(yuv: Yuv422, config: HomographyConfig) -> Yuv422:
+    if not config.enabled:
+        return yuv
+    return Yuv422(
+        y=apply_homography_plane(yuv.y, config),
+        u=apply_homography_plane(yuv.u, config),
+        v=apply_homography_plane(yuv.v, config),
+    )
+
+
 def write_yuv420(path: Path, yuv: Yuv420) -> None:
     path.write_bytes(b"".join((yuv.y.tobytes(), yuv.u.tobytes(), yuv.v.tobytes())))
 
@@ -199,21 +293,41 @@ def psnr(reference: np.ndarray, candidate: np.ndarray) -> float:
     return math.inf if mse == 0 else 10.0 * math.log10((255.0**2) / mse)
 
 
+def mae(reference: np.ndarray, candidate: np.ndarray) -> float:
+    abs_delta = np.abs(candidate.astype(np.int16) - reference.astype(np.int16))
+    return float(abs_delta.mean())
+
+
 def make_metrics(
     reference: np.ndarray,
     candidate: np.ndarray,
+    aligned_candidate: np.ndarray | None,
     method: Experiment,
     interpolation: str,
     stage: str,
+    homography: HomographyConfig,
+    homography_applied_stage: str,
 ) -> dict[str, object]:
-    abs_delta = np.abs(candidate.astype(np.int16) - reference.astype(np.int16))
+    aligned = aligned_candidate if aligned_candidate is not None else candidate
+    mae_unaligned = mae(reference, candidate)
+    psnr_unaligned = psnr(reference, candidate)
+    mae_aligned = mae(reference, aligned)
+    psnr_aligned = psnr(reference, aligned)
     return {
         "method": method.name,
         "path": method.label,
         "stage": stage,
         "interpolation": interpolation,
-        "mae": float(abs_delta.mean()),
-        "psnr_db": psnr(reference, candidate),
+        "homography_enabled": homography.enabled,
+        "homography_angle_degrees": homography.angle_degrees if homography.enabled else "",
+        "homography_border": homography.border if homography.enabled else "",
+        "homography_applied_stage": homography_applied_stage if homography.enabled else "",
+        "mae": mae_aligned,
+        "psnr_db": psnr_aligned,
+        "mae_unaligned": mae_unaligned,
+        "psnr_unaligned_db": psnr_unaligned,
+        "mae_aligned": mae_aligned,
+        "psnr_aligned_db": psnr_aligned,
     }
 
 
@@ -222,6 +336,7 @@ def run_experiment(
     method: Experiment,
     interpolation_name: str,
     output_root: Path,
+    homography: HomographyConfig,
 ) -> list[dict[str, object]]:
     upsample = INTERPOLATIONS[interpolation_name]
     output_dir = output_root / f"{method.name}_{interpolation_name}"
@@ -232,43 +347,99 @@ def run_experiment(
     if method.name == "rgb_yuv420_rgb":
         yuv420 = rgb_to_yuv420(source)
         write_yuv420(output_dir / "step_1_yuv420_planar.yuv", yuv420)
+        if homography.enabled:
+            yuv420 = apply_homography_yuv420(yuv420, homography)
+            write_yuv420(output_dir / "step_1_yuv420_planar_homography.yuv", yuv420)
         result = yuv420_to_rgb(yuv420, upsample)
-        rows.append(make_metrics(source, result, method, interpolation_name, "final_rgb888"))
+        aligned_result = apply_homography_rgb(result, homography, inverse=True) if homography.enabled else None
+        if aligned_result is not None:
+            save_rgb(output_dir / "final_rgb888_aligned.png", aligned_result)
+        rows.append(
+            make_metrics(
+                source,
+                result,
+                aligned_result,
+                method,
+                interpolation_name,
+                "final_rgb888",
+                homography,
+                "before_yuv420_to_rgb",
+            )
+        )
 
     elif method.name == "rgb_yuv422_rgb_yuv422_rgb":
         yuv422 = rgb_to_yuv422(source)
         write_yuv422(output_dir / "step_1_yuv422_planar.yuv", yuv422)
+        if homography.enabled:
+            yuv422 = apply_homography_yuv422(yuv422, homography)
+            write_yuv422(output_dir / "step_1_yuv422_planar_homography.yuv", yuv422)
         rgb_after_yuv422 = yuv422_to_rgb(yuv422, upsample)
         save_rgb(output_dir / "step_2_rgb888_after_yuv422.png", rgb_after_yuv422)
+        rgb_after_yuv422_aligned = (
+            apply_homography_rgb(rgb_after_yuv422, homography, inverse=True)
+            if homography.enabled
+            else None
+        )
+        if rgb_after_yuv422_aligned is not None:
+            save_rgb(
+                output_dir / "step_2_rgb888_after_yuv422_aligned.png",
+                rgb_after_yuv422_aligned,
+            )
         rows.append(
             make_metrics(
                 source,
                 rgb_after_yuv422,
+                rgb_after_yuv422_aligned,
                 method,
                 interpolation_name,
                 "after_first_yuv422_to_rgb",
+                homography,
+                "before_first_yuv422_to_rgb",
             )
         )
         yuv422 = rgb_to_yuv422(rgb_after_yuv422)
         write_yuv422(output_dir / "step_3_yuv422_planar.yuv", yuv422)
         result = yuv422_to_rgb(yuv422, upsample)
+        aligned_result = apply_homography_rgb(result, homography, inverse=True) if homography.enabled else None
+        if aligned_result is not None:
+            save_rgb(output_dir / "final_rgb888_aligned.png", aligned_result)
         rows.append(
             make_metrics(
                 source,
                 result,
+                aligned_result,
                 method,
                 interpolation_name,
                 "after_second_yuv422_to_rgb",
+                homography,
+                "before_first_yuv422_to_rgb",
             )
         )
 
     elif method.name == "rgb_yuv420_yuv422_rgb":
         yuv420 = rgb_to_yuv420(source)
         write_yuv420(output_dir / "step_1_yuv420_planar.yuv", yuv420)
+        if homography.enabled:
+            yuv420 = apply_homography_yuv420(yuv420, homography)
+            write_yuv420(output_dir / "step_1_yuv420_planar_homography.yuv", yuv420)
         yuv422 = yuv420_to_yuv422(yuv420, upsample)
         write_yuv422(output_dir / "step_2_yuv422_planar.yuv", yuv422)
         result = yuv422_to_rgb(yuv422, upsample)
-        rows.append(make_metrics(source, result, method, interpolation_name, "final_rgb888"))
+        aligned_result = apply_homography_rgb(result, homography, inverse=True) if homography.enabled else None
+        if aligned_result is not None:
+            save_rgb(output_dir / "final_rgb888_aligned.png", aligned_result)
+        rows.append(
+            make_metrics(
+                source,
+                result,
+                aligned_result,
+                method,
+                interpolation_name,
+                "final_rgb888",
+                homography,
+                "before_yuv420_to_yuv422",
+            )
+        )
 
     else:
         raise ValueError(f"Unsupported method: {method.name}")
@@ -281,15 +452,46 @@ def run_experiment(
     return rows
 
 
+def effective_output_dir(output_dir: Path, homography: HomographyConfig) -> Path:
+    if homography.enabled and output_dir.name == "outputs":
+        return output_dir / HOMOGRAPHY_OUTPUT_DIR
+    return output_dir
+
+
+def write_config(path: Path, homography: HomographyConfig) -> None:
+    lines = [
+        f"homography_enabled={str(homography.enabled).lower()}",
+        f"homography_angle_degrees={homography.angle_degrees if homography.enabled else ''}",
+        f"homography_border={homography.border if homography.enabled else ''}",
+        "homography_applies_to=y,u,v" if homography.enabled else "homography_applies_to=",
+        "homography_transform=rotation" if homography.enabled else "homography_transform=",
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     args = parse_args()
+    homography = HomographyConfig(
+        enabled=args.enable_homography,
+        angle_degrees=args.homography_angle,
+        border=args.homography_border,
+    )
     source = load_rgb(args.input)
-    args.output_dir.mkdir(parents=True, exist_ok=True)
+    output_root = effective_output_dir(args.output_dir, homography)
+    output_root.mkdir(parents=True, exist_ok=True)
+    if homography.enabled:
+        write_config(output_root / "config.txt", homography)
 
     rows: list[dict[str, object]] = []
     for method in selected_methods(args.method):
         for interpolation in selected_interpolations(args.interpolation):
-            experiment_rows = run_experiment(source, method, interpolation, args.output_dir)
+            experiment_rows = run_experiment(
+                source,
+                method,
+                interpolation,
+                output_root,
+                homography,
+            )
             rows.extend(experiment_rows)
             for row in experiment_rows:
                 print(
@@ -297,14 +499,14 @@ def main() -> None:
                     f"MAE={row['mae']:.6f}, PSNR={row['psnr_db']:.6f} dB"
                 )
 
-    summary_path = args.output_dir / "conversion_metrics.csv"
+    summary_path = output_root / "conversion_metrics.csv"
     with summary_path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
 
     print(f"Input image: {args.input.resolve()}")
-    print(f"Results written to: {args.output_dir.resolve()}")
+    print(f"Results written to: {output_root.resolve()}")
     print(f"Summary metrics: {summary_path.resolve()}")
 
 
