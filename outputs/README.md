@@ -1,12 +1,13 @@
 # outputs 目录说明
 
-本目录保存 RGB888 与 YUV 像素格式转换实验的输出结果。当前结果分为三组：
+本目录保存 RGB888 与 YUV 像素格式转换实验的输出结果。当前结果分为四组：
 
 ```text
 outputs/
 ├─ 01_roundtrip_baseline/
 ├─ 02_conversion_path_compare/
-└─ 03_homography_conversion_path_compare/
+├─ 03_homography_conversion_path_compare/
+└─ 04_homography_scaled_plane_compare/
 ```
 
 ## 01_roundtrip_baseline
@@ -158,6 +159,52 @@ RGB888 -> YUV422 -> RGB888 -> YUV422 -> RGB888
 
 这些文件用于对比 homography 变换前后的 YUV 数据。第二种转换路径只在第一次 `YUV422 -> RGB888` 上采样前执行 homography；第三种转换路径只在 `YUV420 -> YUV422` 前执行 homography，后续 `YUV422 -> RGB888` 不再执行变换。
 
+## 04_homography_scaled_plane_compare
+
+该目录保存修正后的 homography 实验结果。它与 `03_homography_conversion_path_compare` 使用相同的转换路径、插值方式、旋转角度和边界模式，但 homography 矩阵的生成方式不同。
+
+`03_homography_conversion_path_compare` 中，Y、U、V 平面分别按照各自尺寸直接生成旋转矩阵；对于 YUV422 这类 U/V 横向半分辨率、纵向全分辨率的采样网格，这会导致色度平面和亮度平面的几何对应关系不一致。
+
+`04_homography_scaled_plane_compare` 中，先在完整 Y 平面坐标系中生成 homography，再按照各平面的采样比例映射到 U/V 平面：
+
+```text
+H_plane = S^-1 * H_full * S
+```
+
+其中 `S` 表示从 U/V 采样坐标映射到完整图像坐标的缩放矩阵。这样可以让 Y、U、V 平面共享同一个物理图像空间中的几何变换。
+
+```text
+04_homography_scaled_plane_compare/
+├─ config.txt
+├─ conversion_metrics.csv
+├─ rgb_yuv420_rgb_bicubic/
+├─ rgb_yuv420_rgb_bilinear/
+├─ rgb_yuv420_yuv422_rgb_bicubic/
+├─ rgb_yuv420_yuv422_rgb_bilinear/
+├─ rgb_yuv422_rgb_yuv422_rgb_bicubic/
+└─ rgb_yuv422_rgb_yuv422_rgb_bilinear/
+```
+
+### config.txt
+
+除 `03_homography_conversion_path_compare` 中已有字段外，本组实验额外记录：
+
+- `homography_plane_mapping=scaled_from_full_resolution`：表示 U/V 平面的 homography 矩阵由完整分辨率矩阵按采样比例换算得到。
+
+### conversion_metrics.csv
+
+修正后 homography 的汇总指标文件。该文件用于与 `03_homography_conversion_path_compare/conversion_metrics.csv` 对比，观察采样平面矩阵修正后 YUV420/YUV422 路径指标的变化。
+
+修正后，YUV422 第一次恢复结果重新体现出比 YUV420 更好的色度保真能力。例如：
+
+```text
+YUV420 bilinear: PSNR=10.1177, MAE=49.4462
+YUV422 bilinear first: PSNR=11.0277, MAE=42.5811
+
+YUV420 bicubic: PSNR=10.2094, MAE=48.3570
+YUV422 bicubic first: PSNR=11.1938, MAE=41.1424
+```
+
 ## 命名约定
 
 - `rgb`：RGB888 图像。
@@ -170,4 +217,4 @@ RGB888 -> YUV422 -> RGB888 -> YUV422 -> RGB888
 
 ## 注意事项
 
-重新运行实验时，请根据实验组选择对应的输出目录。基础路径对比实验建议写入 `02_conversion_path_compare`，启用 homography 的实验默认写入 `03_homography_conversion_path_compare`。
+重新运行实验时，请根据实验组选择对应的输出目录。基础路径对比实验建议写入 `02_conversion_path_compare`。当前脚本已将启用 homography 的默认输出目录改为 `04_homography_scaled_plane_compare`；`03_homography_conversion_path_compare` 保留为修正前的对照结果。

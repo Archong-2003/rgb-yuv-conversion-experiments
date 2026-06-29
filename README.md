@@ -1,94 +1,169 @@
-# RGB888 / YUV420 and YUV422 repeated round-trip test
+# RGB888 / YUV420 / YUV422 Conversion Experiments
 
-This experiment checks color bleed, edge blur, clipping, and accumulated
-rounding error after repeated conversions between RGB888 and either:
+[English](README.md) | [中文](README.zh-CN.md)
 
-- `i420`: planar YUV420, with one U/V pair for each 2x2 pixel area
-- `yuy2`: packed YUV422, with one U/V pair for each two horizontal pixels
+This repository contains controlled experiments for comparing RGB888, YUV420,
+and YUV422 conversion paths. The tests focus on chroma subsampling loss,
+upsampling interpolation, repeated conversion artifacts, and the interaction
+between YUV sampling and homography-based geometric resampling.
 
-The default source is a deterministic RGB888 test chart containing saturated
-1-pixel lines, 2-pixel checkerboards, small colored text, and color patches.
-The same chart is used for both formats so their results can be compared.
+The main report is:
+
+```text
+RGB888 与 YUV420_YUV422 多轮转换对比实验报告.md
+```
+
+## What This Project Tests
+
+The experiments use a deterministic 1920x1080 RGB888 test chart with saturated
+1-pixel lines, 2x2 color checkerboards, small colored text, grayscale patches,
+and saturated color blocks. These patterns intentionally stress chroma
+subsampling and make color bleed, edge blur, and interpolation artifacts easy to
+observe.
+
+The project currently covers three groups of experiments:
+
+1. Repeated RGB888 <-> YUV420/YUV422 round-trip conversion.
+2. Three RGB/YUV conversion paths with bilinear and bicubic chroma upsampling.
+3. The same conversion paths with a rotation homography applied to Y, U, and V
+   planes, using scaled plane homography matrices.
+
+## Repository Layout
+
+```text
+rgb888_yuv/
+├─ inputs/
+│  └─ round_0_rgb888.png
+├─ outputs/
+│  ├─ 01_roundtrip_baseline/
+│  ├─ 02_conversion_path_compare/
+│  ├─ 03_homography_conversion_path_compare/
+│  ├─ 04_homography_scaled_plane_compare/
+│  └─ README.md
+├─ assets/
+│  ├─ 20260616-152834.mp4
+│  ├─ Fig1.png
+│  ├─ Fig2.jpg
+│  └─ Fig3.png
+├─ rgb_yuv_conversion_compare.py
+├─ RGB888 与 YUV420_YUV422 多轮转换对比实验报告.md
+├─ README.zh-CN.md
+└─ README.md
+```
+
+`outputs/03_homography_conversion_path_compare` is kept as an earlier
+homography result set. The current report uses
+`outputs/04_homography_scaled_plane_compare`, where the homography matrix is
+generated in full-resolution image coordinates and then mapped to each Y/U/V
+sampling plane.
 
 ## Environment
 
-```powershell
-conda create -n rgb_yuv -c conda-forge python=3.11 numpy opencv -y
-conda activate rgb_yuv
+Use Python with NumPy and OpenCV. One working setup is:
+
+```bash
+conda create -n rgb888_yuv420 -c conda-forge python=3.11 numpy opencv -y
+conda activate rgb888_yuv420
 ```
 
-The installed OpenCV build must provide `COLOR_RGB2YUV_YUY2` to run the YUY2
-test. The program prints a clear error if that conversion is unavailable.
+## Run Experiments
 
-## Run
+All commands below assume Git Bash.
 
-YUV420 I420 (the default):
+Run them from the repository root.
 
-```powershell
-python .\yuv420_roundtrip_test.py --format i420 --rounds 4
+Run the conversion path comparison without homography:
+
+```bash
+python ./rgb_yuv_conversion_compare.py \
+  --input ./inputs/round_0_rgb888.png \
+  --output-dir ./outputs/02_conversion_path_compare \
+  --method all \
+  --interpolation all
 ```
 
-YUV422 YUY2:
+Run the current homography experiment. When `--output-dir ./outputs` is used,
+the script writes homography results to `outputs/04_homography_scaled_plane_compare`:
 
-```powershell
-python .\yuv420_roundtrip_test.py --format yuy2 --rounds 4
+```bash
+python ./rgb_yuv_conversion_compare.py \
+  --input ./inputs/round_0_rgb888.png \
+  --output-dir ./outputs \
+  --method all \
+  --interpolation all \
+  --enable-homography \
+  --homography-angle 10 \
+  --homography-border replicate
 ```
 
-To use a downloaded public-dataset image instead:
+Run one method and one interpolation only:
 
-```powershell
-python .\yuv420_roundtrip_test.py `
-  --format yuy2 `
-  --input .\path\image.png `
-  --rounds 4
+```bash
+python ./rgb_yuv_conversion_compare.py \
+  --input ./inputs/round_0_rgb888.png \
+  --output-dir ./outputs/custom_run \
+  --method rgb_yuv420_rgb \
+  --interpolation bicubic
 ```
 
-By default, results are written to separate directories:
+## Conversion Paths
+
+The comparison script supports three paths:
 
 ```text
-outputs/i420_roundtrip
-outputs/yuy2_roundtrip
+RGB888 -> YUV420 -> RGB888
+RGB888 -> YUV422 -> RGB888 -> YUV422 -> RGB888
+RGB888 -> YUV420 -> YUV422 -> RGB888
 ```
 
-Use `--output-dir` to override the directory:
+The third path ends at YUV422 conceptually, but the script converts the final
+YUV422 image back to RGB888 so that PSNR and MAE can be computed against the
+same RGB reference image.
 
-```powershell
-python .\yuv420_roundtrip_test.py `
-  --format i420 `
-  --output-dir .\outputs\custom_i420
-```
+## Metrics
 
-## Output files
+The main metrics are:
 
-- `round_0_rgb888.png`: lossless RGB888 source
-- `round_N_i420.yuv`: raw planar YUV420 I420 data
-- `round_N_yuy2.yuv`: raw packed YUV422 YUY2 data (`Y0 U Y1 V`)
-- `round_N_rgb888.png`: RGB888 restored at each round
-- `final_signed_diff_x4.png`: signed RGB error, amplified 4x
-- `final_error_heatmap_x4.png`: maximum channel error, amplified 4x
-- `metrics.csv`: PSNR, absolute error, changed pixels, clipping, and channel bias
+- `mae`: mean absolute RGB error.
+- `psnr_db`: RGB PSNR in dB.
 
-For a 1920x1080 image, the expected raw file sizes are:
+For homography runs, the CSV files also include:
+
+- `mae_unaligned` / `psnr_unaligned_db`: compare the final RGB image directly
+  with the original image. These values include geometric misalignment.
+- `mae_aligned` / `psnr_aligned_db`: apply inverse homography to the final RGB
+  image first, then compare with the original image. These values are better
+  suited for comparing conversion quality after geometric resampling.
+
+For compatibility, `mae` and `psnr_db` in homography runs are the aligned
+metrics.
+
+## Main Findings
+
+- RGB888 -> YUV -> RGB888 conversion is not fully reversible.
+- YUV422 generally preserves high-frequency color detail better than YUV420
+  because it keeps full vertical chroma resolution.
+- In this high-frequency test chart, nearest-neighbor chroma replication can
+  produce lower pixel-wise error than smoother interpolation because it avoids
+  mixing adjacent saturated chroma samples.
+- Bicubic interpolation performs better than bilinear interpolation in the
+  explicit interpolation experiments, but both can spread high-frequency color
+  edges.
+- Once an image has been reduced to YUV420, converting it later to YUV422 cannot
+  recover the vertical chroma information already lost.
+- Homography resampling introduces additional interpolation and boundary errors;
+  inverse alignment reduces geometric mismatch but cannot restore lost
+  high-frequency detail.
+
+## Report Media
+
+The GitHub version stores report images and the demo video under `assets/`, and
+the report uses relative paths to reference them:
 
 ```text
-I420 = 1920 x 1080 x 1.5 = 3,110,400 bytes
-YUY2 = 1920 x 1080 x 2.0 = 4,147,200 bytes
+assets/
+├─ 20260616-152834.mp4
+├─ Fig1.png
+├─ Fig2.jpg
+└─ Fig3.png
 ```
-
-I420 requires even width and height. YUY2 requires an even width. The generated
-test chart uses even dimensions for direct comparison between both formats.
-
-## Interpretation
-
-Compare `round_0_rgb888.png` with `round_4_rgb888.png` at 100% zoom. The most
-visible artifacts should occur around saturated 1-pixel edges and tiny colored
-text. I420 subsamples chroma horizontally and vertically, while YUY2 only
-subsamples it horizontally. YUY2 should therefore preserve more vertical color
-detail, although neither format can preserve arbitrary per-pixel chroma.
-
-These artifacts are chroma loss and color bleed, not RGB888 integer overflow.
-The clipping counters in `metrics.csv` report output values at 0 and 255, but
-they include values that were already 0 or 255 in the source image.
-
-The previous I420 result directory `outputs/yuv420_roundtrip` is migrated to
-`outputs/i420_roundtrip` to match the current default naming scheme.
